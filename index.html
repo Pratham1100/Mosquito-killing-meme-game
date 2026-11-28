@@ -319,12 +319,12 @@ let lastDij = { visited: 0, cost: 0, ms: 0 }, lastBFS = 0, dfsOK = true;
 // ---------- leaderboard: HashMap (name -> best) + BST (score ordered) ----------
 // ONLINE LEADERBOARD (Supabase): paste your project URL and anon/publishable key below.
 // Both empty = leaderboard stays on this device only (localStorage).
-const SUPABASE_URL = 'https://zkvnqdzdkchttflmskhz.supabase.co/rest/v1/';
-const SUPABASE_KEY = 'sb_publishable_BBDjKJYApW5mAAYm_mzriw_pxjQyc8d';
-const SB_URL = SUPABASE_URL.replace(/\/+$/, '');
+const SUPABASE_URL = 'https://zkvnqdzdkchttflmskhz.supabase.co';   // e.g. 'https://abcdxyz.supabase.co'
+const SUPABASE_KEY = 'sb_publishable_BBDjKJYApW5mAAYm_mzriw_pxjQyc8d';   // anon (or publishable) key
+const SB_URL = SUPABASE_URL.trim().replace(/\/rest\/v1.*$/, '').replace(/\/+$/, '');
 const ONLINE = !!(SB_URL && SUPABASE_KEY);
 let scores = new HashMap(), lb = new BST();
-let lbStatus = ONLINE ? 'loading' : 'local';          // loading | online | offline | local
+let lbStatus = ONLINE ? 'loading' : 'local', lbErr = '';          // loading | online | offline | local
 function rebuildBoard(pairs) {                        // [[name, score], ...] -> HashMap keeps best per name, BST ordered by score
   const m = new HashMap();
   for (const [n, sc] of pairs) { const o = m.get(n); if (o === undefined || sc > o) m.put(n, sc); }
@@ -351,9 +351,9 @@ const sbHeaders = extra => Object.assign({ apikey: SUPABASE_KEY, 'Content-Type':
 function fetchBoard() {                               // top 300 scores from Supabase -> rebuild HashMap + BST
   if (!ONLINE) return Promise.resolve(false);
   return fetch(SB_URL + '/rest/v1/scores?select=name,score&order=score.desc&limit=300', { headers: sbHeaders() })
-    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-    .then(rows => { rebuildBoard(rows.map(r => [String(r.name), Number(r.score)])); lbStatus = 'online'; persist(); refreshBoardView(); return true; })
-    .catch(() => { lbStatus = 'offline'; refreshBoardView(); return false; });
+    .then(r => r.ok ? r.json() : r.text().then(t => { throw new Error('HTTP ' + r.status + ' ' + t.slice(0, 140)); }))
+    .then(rows => { rebuildBoard(rows.map(r => [String(r.name), Number(r.score)])); lbStatus = 'online'; lbErr = ''; persist(); refreshBoardView(); return true; })
+    .catch(e => { lbStatus = 'offline'; lbErr = String((e && e.message) || e); console.warn('Supabase leaderboard:', lbErr); refreshBoardView(); return false; });
 }
 function postScore(name, sc, wv) {
   if (!ONLINE || sc <= 0) return Promise.resolve(false);
@@ -1019,11 +1019,11 @@ setInterval(() => { updateHUD(); renderPanel(); }, 250);
 // =====================================================================
 function lbInner() {
   const top = lb.topN(5);
-  const note = { online: '🌐 Sabke scores (live)', loading: '⏳ Leaderboard load ho raha hai...', offline: '📴 Internet/server nahi mila: sirf is device ka leaderboard', local: '📱 Sirf is device ka leaderboard' }[lbStatus];
+  const note = { online: '🌐 Sabke scores (live)', loading: '⏳ Leaderboard load ho raha hai...', offline: 'Server se connect nahi hua: sirf is device ka leaderboard', local: '📱 Sirf is device ka leaderboard' }[lbStatus];
   return (top.length
     ? '<table class="lb">' + top.map((t, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(t.name) + '</td><td><b>' + t.key + '</b></td></tr>').join('') + '</table>'
     : '<p style="color:#94a3b8;margin:4px 0">Abhi koi score nahi. Pehle tum khelo!</p>') +
-    '<div style="font-size:12px;color:#94a3b8">' + note + '</div>';
+    '<div style="font-size:12px;color:#94a3b8">' + note + (lbStatus === 'offline' && lbErr ? '<br>Error: ' + esc(lbErr) : '') + '</div>';
 }
 function lbTable() { return '<div id="lbwrap">' + lbInner() + '</div>'; }
 function refreshBoardView() { const w = $('lbwrap'); if (w) w.innerHTML = lbInner(); }
