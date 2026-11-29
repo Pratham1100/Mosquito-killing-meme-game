@@ -52,7 +52,7 @@ button{touch-action:manipulation}
 <body>
 <header>
   <h1>🦟 Machhar Maar</h1>
-  <span>Sone do uncle ko! &mdash; Better than GTA 6 btw &mdash; DSA Project</span>
+  <span>Protect the sleeping uncle &mdash; Data Structures Project</span>
 </header>
 
 <div class="main">
@@ -60,7 +60,7 @@ button{touch-action:manipulation}
     <div class="hud">
       <div>Score: <b id="hScore">0</b></div>
       <div>Wave: <b id="hWave">0</b></div>
-      <div>Neend: <b id="hLives"></b></div>
+      <div>Lives: <b id="hLives"></b></div>
       <div>Spray: <b id="hTraps">0/4</b></div>
       <div>Best: <b id="hBest">0</b></div>
     </div>
@@ -69,7 +69,6 @@ button{touch-action:manipulation}
       <button id="btnUndo">↩ Undo spray (U)</button>
       <button id="btnPause" class="alt">⏸ Pause (P)</button>
       <button id="btnMute" class="alt">🔊 Sound (M)</button>
-      <button id="btnVoice" class="alt">🗣 Voice: ON (V)</button>
     </div>
     <div id="msg"></div>
   </div>
@@ -537,59 +536,26 @@ function playRandom(k) {
   return true;
 }
 
-// funny voice lines (Devanagari for hi voices, Roman text otherwise)
-const LINES = {
-  start: [['Sone do bhai, sone do', 'सोने दो भाई, सोने दो']],
-  swat:  [['Chhapaak! Ek aur gaya', 'छपाक! एक और गया'], ['Machhar bhaiya, rest in peace', 'मच्छर भैया, रेस्ट इन पीस'], ['Kaam tamaam', 'काम तमाम']],
-  bite:  [['Aaah! Mummy! Machhar!', 'आह! मम्मी! मच्छर!'], ['Arre baap re', 'अरे बाप रे'], ['Mera khoon, mera hakk', 'मेरा खून, मेरा हक']],
-  spray: [['Mortein chhidak diya', 'मॉर्टिन छिड़क दिया']],
-  wave:  [['Wave clear! Ab sone do', 'वेव क्लियर! अब सोने दो']],
-  over:  [['Uncle jaag gaye. Game over', 'अंकल जाग गए, गेम ओवर']],
-  undo:  [['Oho, galti ho gayi', 'ओहो, गलती हो गई']],
-  boss:  [['Yeh toh dengue wala hai', 'ये तो डेंगू वाला है']]
-};
-let hiVoice = null;
-function pickVoice() {
-  if (!('speechSynthesis' in window)) return;
-  const vs = speechSynthesis.getVoices();
-  hiVoice = vs.find(v => v.lang && v.lang.toLowerCase().indexOf('hi') === 0) || null;
+// Announcements are text only: a FIFO Queue of messages shown one at a time under the board.
+const msgQ = new Queue();
+let msgShowing = false, msgTimer = null;
+function setMsg(t, urgent) {
+  if (urgent) { msgQ.clear(); msgShowing = false; clearTimeout(msgTimer); }
+  while (msgQ.size() >= 3) msgQ.dequeue();
+  msgQ.enqueue(t);
+  nextMsg();
 }
-if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
-
-const voiceQ = new Queue();                  // Queue: pending voice line (max 1, FIFO)
-let speaking = false, speakTok = 0, nextVoiceAt = 0, voiceOn = true;
-const VOICE_GAP = 4000;                      // minimum silence (ms) between two voice lines
-function say(key, prob, force) {
-  if (muted || !voiceOn || !('speechSynthesis' in window)) return;
-  if (prob !== undefined && Math.random() > prob) return;
-  const now = performance.now();
-  if (!force && (speaking || now < nextVoiceAt)) return;   // too soon -> just skip, never pile up
-  const arr = LINES[key];
-  const line = arr[Math.floor(Math.random() * arr.length)];
-  if (force) { voiceQ.clear(); try { speechSynthesis.cancel(); } catch (e) {} speaking = false; speakTok++; }
-  while (voiceQ.size() >= 1) voiceQ.dequeue();             // keep only the latest
-  voiceQ.enqueue(line);
-  pump();
-}
-function pump() {
-  if (speaking || voiceQ.isEmpty() || muted || !voiceOn) return;
-  const line = voiceQ.dequeue();
-  const u = new SpeechSynthesisUtterance(hiVoice ? line[1] : line[0]);
-  if (hiVoice) { u.voice = hiVoice; u.lang = 'hi-IN'; } else u.lang = 'en-IN';
-  u.rate = 1.05; u.pitch = 1.35;
-  const tok = ++speakTok;
-  speaking = true;
-  const done = () => {
-    if (tok === speakTok && speaking) { speaking = false; nextVoiceAt = performance.now() + VOICE_GAP; }
-  };
-  u.onend = done; u.onerror = done;
-  setTimeout(done, 4500);
-  try { speechSynthesis.speak(u); } catch (e) { speaking = false; }
+function nextMsg() {
+  if (msgShowing || msgQ.isEmpty()) return;
+  msgShowing = true;
+  $('msg').textContent = msgQ.dequeue();
+  msgTimer = setTimeout(() => { msgShowing = false; $('msg').textContent = ''; nextMsg(); }, 2200);
 }
 
 // =====================================================================
 //  ROOM / WAVES
 // =====================================================================
+const CARPET_COST = 3;                       // path cost of a carpet tile (slowdown follows from it)
 function buildRoom(level = 1) {
   const EM = ['🛋️', '🪑', '🗄️', '📺', '🪴', '🧺', '🛏️', '🚪', '📦'];
   for (let attempt = 0; attempt < 200; attempt++) {
@@ -612,13 +578,15 @@ function buildRoom(level = 1) {
     const c = Math.floor(Math.random() * COLS);
     const n = r * COLS + c;
     if (walls.has(n) || n === UNCLE || terrain.has(n)) continue;
-    terrain.put(n, 3 + Math.floor(level / 3)); carpets--;
+    terrain.put(n, CARPET_COST); carpets--;
   }
 }
 
+let roomFlash = 0;
 function resetGame() {
   traps = new HashSet(); trapInfo = new HashMap(); undoStack = new Stack();
   spawnPQ = new MinHeap((a, b) => a.t - b.t); expPQ = new MinHeap((a, b) => a.t - b.t);
+  roomFlash = 0; msgQ.clear();
   mosquitoes = []; floaters = []; mid = 0; trapSeq = 0;
   gt = 0; score = 0; wave = 0; lives = MAX_LIVES; spawnLeft = 0; nextWaveAt = 0; shake = 0;
 }
@@ -629,8 +597,8 @@ function startWave(n) {
   buildRoom(n);
   traps = new HashSet(); trapInfo = new HashMap(); undoStack = new Stack();
   expPQ = new MinHeap((a, b) => a.t - b.t);
-  const count = 4 + 3 * n;
-  const gap = Math.max(420, 1750 - n * 135);
+  const count = 4 + 2 * n;
+  const gap = Math.max(550, 1750 - n * 110);
   for (let i = 0; i < count; i++) {
     let type = 'normal';
     if (n >= 2 && i % 3 === 2) type = 'fast';
@@ -639,7 +607,9 @@ function startWave(n) {
     spawnPQ.push({ t: gt + 600 + i * gap + Math.random() * 400, type });
   }
   spawnLeft = count;
-  setMsg('Wave ' + n + ' aa rahi hai! 🦟 x' + count);
+  roomFlash = 900;
+  floaters.push({ x: 315, y: 230, txt: 'WAVE ' + n, col: '#f59e0b', t: 0 });
+  setMsg('Wave ' + n + ': ' + count + ' mosquitoes incoming. New room layout.');
 }
 
 function spawnMosquito(ev) {
@@ -648,15 +618,15 @@ function spawnMosquito(ev) {
   for (let c = 0; c < COLS; c++) if (!isBlocked(c) && reach.has(c)) cands.push(c);
   if (!cands.length) { ev.t = gt + 500; spawnPQ.push(ev); return; }
   const node = cands[Math.floor(Math.random() * cands.length)];
-  const baseDur = Math.max(190, 620 - wave * 34);
-  const mult = ev.type === 'fast' ? 0.52 : ev.type === 'boss' ? 1.15 : ev.type === 'armored' ? 0.82 : 1;
+  const baseDur = Math.max(300, 620 - wave * 30);
+  const mult = ev.type === 'fast' ? 0.62 : ev.type === 'boss' ? 1.15 : ev.type === 'armored' ? 0.85 : 1;
   const hp = ev.type === 'boss' ? 3 + Math.floor(wave / 4) : ev.type === 'armored' ? 2 : 1;
   mosquitoes.push({ id: ++mid, node, to: node, t: 1, dur: 1, base: baseDur * mult, type: ev.type, hp, maxhp: hp, future: [] });
   spawnLeft--;
-  if (ev.type === 'boss') { if (!playRandom('boss')) say('boss'); }
+  if (ev.type === 'boss') { playRandom('boss'); setMsg('Boss mosquito incoming!'); }
 }
 
-function stepDur(m, to) { const w = cost(to); return m.base * (w === 1 ? 1 : 1.8); }
+function stepDur(m, to) { const w = cost(to); return m.base * (1 + (w - 1) * 0.4); }   // cost 3 -> 1.8x slower
 
 function replanAll() {
   for (const m of mosquitoes) {
@@ -677,13 +647,14 @@ function bite(m) {
   m.dead = true;
   lives--; shake = 400;
   floaters.push({ x: center(UNCLE)[0], y: center(UNCLE)[1] - 30, txt: 'AAH! 😖', col: '#dc2626', t: 0 });
-  if (!playRandom('bite')) { sfx('bite'); say('bite', 0.6); }
+  if (!playRandom('bite')) sfx('bite');
+  setMsg('The uncle was bitten! ' + Math.max(0, lives) + (lives === 1 ? ' life' : ' lives') + ' left.');
   if (lives <= 0) gameOver();
 }
 
 function gameOver() {
   state = 'over';
-  sfx('over'); say('over', 1, true);
+  sfx('over');
   const isNew = score > 0 && saveScore(userName, score);
   showOver(isNew);
   if (ONLINE) postScore(userName, score, wave).then(() => fetchBoard());
@@ -707,13 +678,15 @@ function update(dt) {
     if (state !== 'playing') return;
   }
   mosquitoes = mosquitoes.filter(m => !m.dead);
+  roomFlash = Math.max(0, roomFlash - dt);
   for (const f of floaters) f.t += dt;
   floaters = floaters.filter(f => f.t < 900);
 
   if (wave > 0 && spawnLeft <= 0 && spawnPQ.isEmpty() && mosquitoes.length === 0 && !nextWaveAt) {
     score += 20 * wave;
     floaters.push({ x: 315, y: 200, txt: 'WAVE CLEAR +' + (20 * wave), col: '#16a34a', t: 0 });
-    sfx('wave'); say('wave', 0.7);
+    sfx('wave');
+    setMsg('Wave ' + wave + ' cleared. Bonus +' + (20 * wave) + '.');
     nextWaveAt = gt + 2500;
   }
   if (nextWaveAt && gt >= nextWaveAt) { nextWaveAt = 0; startWave(wave + 1); }
@@ -737,17 +710,12 @@ function nodeAt(x, y) {
   if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return -1;
   return r * COLS + c;
 }
-function setMsg(t) {
-  $('msg').textContent = t;
-  clearTimeout(setMsg.tm);
-  setMsg.tm = setTimeout(() => { $('msg').textContent = ''; }, 2500);
-}
 function trapCheck(n) {
-  if (n < 0) return 'bahar click mat kar';
-  if (walls.has(n) || n === UNCLE) return 'yahan spray nahi hoga';
-  if (traps.has(n)) return 'yahan already spray hai';
-  for (const m of mosquitoes) if (m.node === n || m.to === n) return 'machhar yahin hai, pehle maar';
-  if (traps.size >= MAX_TRAPS) return 'Spray khatam! Thoda ruko ya undo karo';
+  if (n < 0) return 'Click inside the room.';
+  if (walls.has(n) || n === UNCLE) return 'A spray cannot be placed here.';
+  if (traps.has(n)) return 'A spray is already active here.';
+  for (const m of mosquitoes) if (m.node === n || m.to === n) return 'A mosquito is on this tile. Swat it first.';
+  if (traps.size >= MAX_TRAPS) return 'No sprays left. Wait for one to expire or press Undo.';
   traps.add(n);
   const reach = flood(UNCLE);
   let ok = false;
@@ -758,14 +726,14 @@ function trapCheck(n) {
 }
 function placeTrap(n) {
   const err = trapCheck(n);
-  if (err) { setMsg(err); return; }
+  if (err) { setMsg(err, true); return; }
   traps.add(n);
   const id = ++trapSeq;
   trapInfo.put(n, { id, exp: gt + TRAP_MS });
   undoStack.push({ node: n, id });
   expPQ.push({ t: gt + TRAP_MS, node: n, id });
   replanAll();
-  sfx('spray'); say('spray', 0.12);
+  sfx('spray');
 }
 function undoTrap() {
   if (state !== 'playing') return;
@@ -774,11 +742,11 @@ function undoTrap() {
     const info = trapInfo.get(e.node);
     if (info && info.id === e.id) {
       traps.delete(e.node); trapInfo.remove(e.node);
-      replanAll(); sfx('undo'); say('undo', 0.25);
+      replanAll(); sfx('undo'); setMsg('Last spray removed.');
       return;
     }
   }
-  setMsg('Undo karne ko kuch nahi hai');
+  setMsg('Nothing to undo.', true);
 }
 canvas.addEventListener('pointermove', ev => { const [x, y] = canvasXY(ev); hover = nodeAt(x, y); });
 canvas.addEventListener('pointerleave', () => { hover = -1; });
@@ -799,11 +767,11 @@ canvas.addEventListener('pointerdown', ev => {
     if (best.hp > 0) sfx('swat');
     if (best.hp <= 0) {
       best.dead = true;
-      const pts = best.type === 'boss' ? 30 : best.type === 'fast' ? 15 : 10;
+      const pts = best.type === 'boss' ? 30 : best.type === 'armored' ? 20 : best.type === 'fast' ? 15 : 10;
       score += pts;
       const [mx, my] = mpos(best);
       floaters.push({ x: mx, y: my, txt: '+' + pts, col: '#16a34a', t: 0 });
-      if (!playRandom('kill')) { sfx('swat'); say('swat', 0.2); }
+      if (!playRandom('kill')) sfx('swat');
     } else {
       const [mx, my] = mpos(best);
       floaters.push({ x: mx, y: my, txt: 'HIT!', col: '#ea580c', t: 0 });
@@ -819,14 +787,7 @@ function togglePause() {
 function toggleMute() {
   muted = !muted;
   $('btnMute').textContent = muted ? '🔇 Muted (M)' : '🔊 Sound (M)';
-  if (muted) { voiceQ.clear(); try { speechSynthesis.cancel(); } catch (e) {} speaking = false; }
 }
-function toggleVoice() {
-  voiceOn = !voiceOn;
-  $('btnVoice').textContent = voiceOn ? '🗣 Voice: ON (V)' : '🤐 Voice: OFF (V)';
-  if (!voiceOn) { voiceQ.clear(); try { speechSynthesis.cancel(); } catch (e) {} speaking = false; }
-}
-$('btnVoice').onclick = toggleVoice;
 $('btnUndo').onclick = undoTrap;
 $('btnPause').onclick = togglePause;
 $('btnMute').onclick = toggleMute;
@@ -837,7 +798,6 @@ window.addEventListener('keydown', e => {
   if (k === 'u') undoTrap();
   else if (k === 'p' || k === ' ') { togglePause(); e.preventDefault(); }
   else if (k === 'm') toggleMute();
-  else if (k === 'v') toggleVoice();
 });
 
 // =====================================================================
@@ -909,7 +869,7 @@ function render() {
     ctx.fillRect(x, y, CELL, CELL);
     if (terrain.has(n)) {
       ctx.fillStyle = 'rgba(190,70,70,.35)'; ctx.fillRect(x + 4, y + 4, CELL - 8, CELL - 8);
-      ctx.fillStyle = '#7f1d1d'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('gadda x3', x + 8, y + CELL - 8);
+      ctx.fillStyle = '#7f1d1d'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('Carpet x3', x + 8, y + CELL - 8);
     }
     if (walls.has(n)) {
       ctx.fillStyle = '#d6c3a1'; ctx.fillRect(x + 2, y + 2, CELL - 4, CELL - 4);
@@ -963,9 +923,11 @@ function render() {
     ctx.font = (m.type === 'boss' ? 50 : 32) + 'px serif'; ctx.fillStyle = '#000';
     ctx.fillText('🦟', mx, my);
     if (m.type === 'fast') { ctx.font = '14px serif'; ctx.fillText('⚡', mx + 14, my - 14); }
-    if (m.type === 'boss') {
+    if (m.type === 'armored') { ctx.font = '16px serif'; ctx.fillText('🛡️', mx + 14, my - 14); }
+    if (m.type === 'boss' || m.type === 'armored') {
       ctx.fillStyle = '#dc2626';
-      for (let i = 0; i < m.hp; i++) ctx.fillRect(mx - 18 + i * 13, my - 36, 10, 5);
+      const pw = 10, gp = 3, tot = m.hp * pw + (m.hp - 1) * gp;
+      for (let i = 0; i < m.hp; i++) ctx.fillRect(mx - tot / 2 + i * (pw + gp), my - (m.type === 'boss' ? 36 : 26), pw, 5);
     }
   }
   ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
@@ -979,6 +941,7 @@ function render() {
   }
   ctx.globalAlpha = 1; ctx.textAlign = 'start';
 
+  if (roomFlash > 0) { ctx.fillStyle = 'rgba(255,255,255,' + (roomFlash / 900 * 0.7).toFixed(2) + ')'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
   if (state === 'paused') {
     ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = '#fff'; ctx.font = 'bold 40px sans-serif'; ctx.textAlign = 'center';
@@ -1000,7 +963,7 @@ const tags = arr => arr.length ? arr.map(x => '<span class="tag">' + esc(x) + '<
 function renderPanel() {
   if (!$('panel').offsetParent) return;           // hidden on phones: skip the work
   const stackArr = undoStack.toArray().reverse().slice(0, 6).map(e => lab(e.node));
-  const qArr = voiceQ.toArray().map(l => l[0]);
+  const qArr = msgQ.toArray();
   const nextSpawn = spawnPQ.isEmpty() ? '-' : Math.max(0, (spawnPQ.peek().t - gt) / 1000).toFixed(1) + 's';
   const top = lb.topN(5);
   $('panel').innerHTML =
@@ -1009,7 +972,7 @@ function renderPanel() {
     '<div class="card"><b>Dijkstra</b> (MinHeap + HashSet): last run visited ' + lastDij.visited + ' nodes, cost ' + (isFinite(lastDij.cost) ? lastDij.cost : '∞') + ', ' + lastDij.ms.toFixed(2) + ' ms</div>' +
     '<div class="card"><b>BFS</b> (Queue): tiles that can still reach uncle = ' + lastBFS + '</div>' +
     '<div class="card"><b>Stack</b> (undo sprays, top first):<br>' + tags(stackArr) + '</div>' +
-    '<div class="card"><b>Queue</b> (voice lines FIFO):<br>' + tags(qArr) + '</div>' +
+    '<div class="card"><b>Queue</b> (announcements, FIFO):<br>' + tags(qArr) + '</div>' +
     '<div class="card"><b>Min-Heap #1</b> spawn scheduler: ' + spawnPQ.size() + ' events, next in ' + nextSpawn + '<br><b>Min-Heap #2</b> spray expiry: ' + expPQ.size() + ' events</div>' +
     '<div class="card"><b>HashSet</b> (blocked tiles): walls=' + walls.size + ', sprays=' + traps.size + '<br>' + tags(traps.values().map(lab)) + '</div>' +
     '<div class="card"><b>HashMap</b> (terrain + scores): scores size=' + scores.size + ', capacity=' + scores.cap + ', load=' + scores.loadFactor().toFixed(2) + '</div>' +
@@ -1023,10 +986,10 @@ setInterval(() => { updateHUD(); renderPanel(); }, 250);
 // =====================================================================
 function lbInner() {
   const top = lb.topN(5);
-  const note = { online: '🌐 Sabke scores (live)', loading: '⏳ Leaderboard load ho raha hai...', offline: 'Server se connect nahi hua: sirf is device ka leaderboard', local: '📱 Sirf is device ka leaderboard' }[lbStatus];
+  const note = { online: '🌐 Global scores (live)', loading: '⏳ Loading leaderboard...', offline: 'Could not reach the server: showing this device only', local: '📱 This device only' }[lbStatus];
   return (top.length
     ? '<table class="lb">' + top.map((t, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(t.name) + '</td><td><b>' + t.key + '</b></td></tr>').join('') + '</table>'
-    : '<p style="color:#94a3b8;margin:4px 0">Abhi koi score nahi. Pehle tum khelo!</p>') +
+    : '<p style="color:#94a3b8;margin:4px 0">No scores yet. Be the first to play!</p>') +
     '<div style="font-size:12px;color:#94a3b8">' + note + (lbStatus === 'offline' && lbErr ? '<br>Error: ' + esc(lbErr) : '') + '</div>';
 }
 function lbTable() { return '<div id="lbwrap">' + lbInner() + '</div>'; }
@@ -1039,16 +1002,16 @@ function showMenu() {
   $('box').innerHTML =
     '<canvas id="pf" class="pf" width="180" height="200"></canvas>' +
     '<h2>🦟 Machhar Maar</h2>' +
-    '<p>Uncle so rahe hain. Machhar unki taraf <b>Dijkstra</b> se sabse chhota raasta dhundh ke aa rahe hain.</p>' +
+    '<p>The uncle is asleep. Mosquitoes fly towards him along the cheapest route found by <b>Dijkstra’s algorithm</b>. Protect him for as long as you can.</p>' +
     '<ul>' +
-    '<li>🦟 pe click/tap = <b>swat</b> (boss ko 3 baar)</li>' +
-    '<li>Khaali tile pe click = <b>Mortein spray</b> (7 sec, max 4) - machhar ko ghoomna padega</li>' +
-    '<li>Buttons: <b>Undo</b> (Stack), <b>Pause</b>, <b>Sound</b>, <b>Voice</b>. Keyboard: U, P, M, V</li>' +
-    '<li>Gadda (x3) wali tile pe machhar slow ho jaate hain</li>' +
-    '<li>3 baar kaata to uncle jaag jaayenge = game over</li>' +
+    '<li>Click / tap a mosquito = <b>swat</b> (⚡ fast, 🛡️ armored = 2 hits, boss = 3+ hits)</li>' +
+    '<li>Click / tap an empty tile = <b>Mortein spray</b> (7 s, max 4); mosquitoes must find a longer route</li>' +
+    '<li>Buttons: <b>Undo</b> (Stack), <b>Pause</b>, <b>Sound</b>. Keyboard: U, P, M</li>' +
+    '<li>Carpet tiles (cost x3) slow the mosquitoes down</li>' +
+    '<li>Three bites wake the uncle = game over. The room changes every wave.</li>' +
     '</ul>' +
-    '<p>Naam: <input id="nm" maxlength="12" value="' + esc(saved) + '"> <button id="go">Start 🚀</button></p>' +
-    (location.protocol === 'file:' ?     '<p style="font-size:12px;color:#94a3b8">Tip: <code>sounds/</code> folder mein random clips: <code>bite1..8.mp3</code> (kaatne pe), <code>kill1..8.mp3</code> (machhar marne pe), <code>boss1..8.mp3</code> (dengue wale ki entry pe). Baaki: <code>swat, spray, undo, wave, over, start .mp3</code>.</p>' : '') +
+    '<p>Name: <input id="nm" maxlength="12" value="' + esc(saved) + '"> <button id="go">Start 🚀</button></p>' +
+    (location.protocol === 'file:' ?     '<p style="font-size:12px;color:#94a3b8">Tip: put random clips in the <code>sounds/</code> folder: <code>bite1..8.mp3</code> (on bite), <code>kill1..8.mp3</code> (on kill), <code>boss1..8.mp3</code> (boss entry). Optional: <code>swat, spray, undo, wave, over, start .mp3</code>.</p>' : '') +
     '<h3>Leaderboard</h3>' + lbTable();
   $('overlay').style.display = 'flex';
   $('go').onclick = startGame;
@@ -1059,10 +1022,10 @@ function showOver(isNew) {
   portraitExpr = 'angry';
   $('box').innerHTML =
     '<canvas id="pf" class="pf" width="180" height="200"></canvas>' +
-    '<h2>😡 Uncle jaag gaye!</h2>' +
-    '<p>Score: <b>' + score + '</b> | Wave: <b>' + wave + '</b>' + (isNew ? ' | 🏆 Naya personal best!' : '') + '</p>' +
+    '<h2>😡 Game over: the uncle woke up!</h2>' +
+    '<p>Score: <b>' + score + '</b> | Wave: <b>' + wave + '</b>' + (isNew ? ' | 🏆 New personal best!' : '') + '</p>' +
     '<h3>Leaderboard (BST)</h3>' + lbTable() +
-    '<p><button id="again">Phir se khelo 🔁</button></p>';
+    '<p><button id="again">Play again 🔁</button></p>';
   $('overlay').style.display = 'flex';
   $('again').onclick = showMenu;
 }
@@ -1075,8 +1038,8 @@ function startGame() {
   $('overlay').style.display = 'none';
   $('btnPause').textContent = '⏸ Pause (P)';
   state = 'playing';
-  nextVoiceAt = 0;
-  sfx('start'); say('start', 1, true);
+  msgQ.clear();
+  sfx('start'); setMsg('The uncle is asleep. Protect him!');
   startWave(1);
 }
 
